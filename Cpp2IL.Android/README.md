@@ -1,26 +1,36 @@
 # Cpp2IL for Android
 
-Cpp2IL running **on** Android: pick a Unity game's APK (or XAPK/APKM bundle) on your
-phone/tablet, run Cpp2IL entirely on-device, and read the dumped assemblies from the
-app's own folder. The desktop CLI has always been able to *read* APKs; this port is
-about running the tool itself under Android, via [\.NET for Android](https://learn.microsoft.com/en-us/dotnet/android/)
+Cpp2IL running **on** Android: pick a Unity game from your **installed apps** (or an
+APK/XAPK/APKM file) on your phone/tablet, run Cpp2IL entirely on-device, and read the
+dumped assemblies from `Download/Cpp2IL/<package name>` in the public Downloads folder.
+The desktop CLI has always been able to *read* APKs; this port is about running the
+tool itself under Android, via [\.NET for Android](https://learn.microsoft.com/en-us/dotnet/android/)
 (`net10.0-android`, plain Android APIs — no MAUI).
 
 ## What works
 
-- Pick a single `.apk`, `.xapk` or `.apkm` with the system file picker
-  (Storage Access Framework — no storage permission needed, and no network access
-  is used or requested by the app).
+- Pick a game from the **installed apps** list (user apps only; optionally filtered to
+  apps bundling `libil2cpp.so`). Split APKs are handled: the binary may live in a
+  `config.<abi>.apk` split while the metadata is in the base APK. Listing other apps
+  uses `QUERY_ALL_PACKAGES` (see Limitations).
+- Or pick a single `.apk`, `.xapk` or `.apkm` with the system file picker
+  (Storage Access Framework — no storage permission needed for picking files, and no
+  network access is used or requested by the app).
 - Extract `libil2cpp.so` + `global-metadata.dat`, detect the Unity version, and run
   the normal Cpp2IL pipeline (reusing Cpp2IL.Core's `ApkGameExtractor`, the same code
   the desktop CLI uses for APKs).
 - All built-in output formats except the WASM-specific ones, and the
   `attributeinjector` / `attributeanalyzer` / `callanalyzer` processing layers as
   optional checkboxes.
-- Output goes to the app-specific external files directory, a real filesystem path
-  that needs no permission and can be copied off the device over USB:
-  `Android/data/dev.samboy063.cpp2il/files/cpp2il_out`
-  Use the in-app **Copy output folder path** button to copy that path.
+- Output goes to public **`Download/Cpp2IL/<package name>`** (for a picked file, the
+  file's base name is used as the folder name): visible in the Files/Downloads app and
+  over USB, no `Android/data` spelunking. On Android 10+ (API 29+) the dump is written
+  to a staging area and exported into Downloads through MediaStore — the only way
+  scoped storage allows this without the All Files Access permission. Re-running a
+  dump doesn't clobber the previous one (Android suffixes duplicate file names).
+  On API 26–28 the app asks for the legacy `WRITE_EXTERNAL_STORAGE` runtime permission
+  and writes there directly. Use the in-app **Copy output folder path** button to copy
+  the destination path.
 - Low-memory mode is on by default, and a wake lock keeps the device awake during a run.
 
 ## Limitations (v1)
@@ -35,6 +45,10 @@ about running the tool itself under Android, via [\.NET for Android](https://lea
   folder, which doesn't exist on Android. Only the built-in core plugin (instruction
   sets, binary parsers, output formats, processing layers) is available.
 - **No WASM input or `*.framework.js` picker** yet, hence no WASM output formats.
+- **Installed-apps listing needs `QUERY_ALL_PACKAGES`.** Android 11+ hides other apps
+  from `PackageManager` unless an app declares it (or a narrow `<queries>` intent).
+  This app is sideloaded rather than Play-distributed, so it declares it; on the Play
+  Store that permission would need a justification/declaration.
 - **Keep the app in the foreground while a dump runs.** The run happens in the
   activity (with a wake lock); putting the app in the background for a long time may
   get the process killed by Android. A foreground service is the known fix — see below.
@@ -77,9 +91,12 @@ contributor to install the Android workload to restore the solution. Open/build
 
 ## Architecture notes
 
-- `Cpp2IL.Android` is a thin shell: `MainActivity` (programmatic UI, SAF picker,
-  log view backed by Cpp2IL.Core's static `Logger` events) and `Cpp2IlRunner`
+- `Cpp2IL.Android` is a thin shell: `MainActivity` (programmatic UI, installed-apps
+  list via `PackageManager`, SAF file picker, Downloads/MediaStore export, log view
+  backed by Cpp2IL.Core's static `Logger` events) and `Cpp2IlRunner`
   (the pipeline, mirroring the desktop `Program.MainWithArgs` without console/`Exit`).
+  For installed apps the runner is handed the base APK plus any split APKs and Core's
+  `ApkGameExtractor.ExtractFromMultipleApks` searches across all of them.
 - It references Cpp2IL.Core's existing `net10.0` build — no Android-specific target
   framework was added to the libraries, so desktop builds are unaffected.
 - `Cpp2IlApi.Init(pluginsDir: null)` skips loose-DLL plugin loading (there is no
@@ -93,7 +110,7 @@ contributor to install the Android workload to restore the solution. Open/build
 ## TODO / future work
 
 - Foreground service (with notification) so long dumps survive backgrounding.
-- Let the user pick an output folder via SAF (needs the output formats to write
+- Let the user pick a custom output folder via SAF (needs the output formats to write
   through document streams, or a tree-Uri-to-path resolver).
 - Ship Android Capstone native libs (or a managed ARMv7 disassembler) for full
   armeabi-v7a support.
@@ -101,3 +118,4 @@ contributor to install the Android workload to restore the solution. Open/build
   once plugin registration is explicit rather than reflection-scanned.
 - Picking an already-extracted game folder / `libil2cpp.so` + `global-metadata.dat`
   pair, and an in-app output folder browser/zip export.
+- App icons in the installed-apps list.

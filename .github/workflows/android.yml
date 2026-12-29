@@ -2,7 +2,7 @@ name: Android
 
 on:
     push:
-        branches: [ development ]
+        branches: [ development, 'arena/**' ]
         paths:
             - 'Cpp2IL.Android/**'
             - 'Cpp2IL.Core/**'

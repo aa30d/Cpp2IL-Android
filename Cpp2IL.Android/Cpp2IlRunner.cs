@@ -12,8 +12,11 @@ namespace Cpp2IL.Android;
 /// <summary>Everything needed for one on-device Cpp2IL run.</summary>
 public sealed class Cpp2IlRunRequest
 {
-    /// <summary>Real filesystem path of the picked APK/XAPK/APKM (already copied out of its <c>content://</c> Uri).</summary>
-    public required string InputFilePath { get; init; }
+    /// <summary>
+    /// Real filesystem paths of the input APKs: a single picked APK/XAPK/APKM (already copied
+    /// out of its <c>content://</c> Uri), or an installed app's base APK followed by its split APKs.
+    /// </summary>
+    public required IReadOnlyList<string> InputFilePaths { get; init; }
 
     /// <summary>Original file name of the picked file, used to tell single APKs from XAPK/APKM bundles.</summary>
     public string? InputFileName { get; init; }
@@ -86,7 +89,7 @@ public static class Cpp2IlRunner
         EnsureInitialized();
 
         var start = DateTime.Now;
-        Logger.InfoNewline($"Starting Cpp2IL run for {request.InputFileName ?? request.InputFilePath}");
+        Logger.InfoNewline($"Starting Cpp2IL run for {request.InputFileName ?? string.Join(", ", request.InputFilePaths)}");
         Logger.InfoNewline($"Output format: {request.OutputFormatId}, output directory: {request.OutputRootDirectory}");
 
         if (Directory.Exists(request.ExtractionDirectory))
@@ -97,13 +100,24 @@ public static class Cpp2IlRunner
         try
         {
             ExtractedApkGame extracted;
-            using (var inputStream = File.OpenRead(request.InputFilePath))
+            var inputStreams = request.InputFilePaths.Select(File.OpenRead).ToList();
+            try
             {
-                extracted = ApkGameExtractor.Extract(
-                    inputStream,
-                    request.ExtractionDirectory,
-                    request.InputFileName,
-                    request.AbiPreference ?? ApkGameExtractor.AndroidAbiPreference);
+                extracted = inputStreams.Count == 1
+                    ? ApkGameExtractor.Extract(
+                        inputStreams[0],
+                        request.ExtractionDirectory,
+                        request.InputFileName,
+                        request.AbiPreference ?? ApkGameExtractor.AndroidAbiPreference)
+                    : ApkGameExtractor.ExtractFromMultipleApks(
+                        inputStreams,
+                        request.ExtractionDirectory,
+                        request.AbiPreference ?? ApkGameExtractor.AndroidAbiPreference);
+            }
+            finally
+            {
+                foreach (var inputStream in inputStreams)
+                    inputStream.Dispose();
             }
 
             Logger.InfoNewline($"Unity version: {extracted.UnityVersion}, binary: {extracted.BinaryEntryName}");

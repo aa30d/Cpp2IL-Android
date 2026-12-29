@@ -122,6 +122,49 @@ public class ApkGameExtractorTests
         Assert.That(File.ReadAllBytes(extracted.PathToAssembly), Is.EqualTo(BinarySentinel));
     }
 
+    [Test]
+    public void MultipleApksExtractBinaryAndMetadataFromDifferentApks()
+    {
+        //Installed split apps: metadata + version in the base APK, libil2cpp.so only in the config split.
+        using var baseApk = CreateZip(
+            ("assets/bin/Data/Managed/Metadata/global-metadata.dat", MetadataSentinel),
+            ("assets/bin/Data/globalgamemanagers", GlobalGameManagersBytes("2022.3.35f1"))
+        );
+        using var configSplit = CreateZip(
+            ("lib/arm64-v8a/libil2cpp.so", BinarySentinel)
+        );
+
+        var extracted = ApkGameExtractor.ExtractFromMultipleApks(
+            new Stream[] { baseApk, configSplit },
+            _outputDir,
+            ApkGameExtractor.AndroidAbiPreference);
+
+        Assert.That(File.ReadAllBytes(extracted.PathToAssembly), Is.EqualTo(BinarySentinel));
+        Assert.That(File.ReadAllBytes(extracted.PathToMetadata), Is.EqualTo(MetadataSentinel));
+        Assert.That(extracted.UnityVersion.Major, Is.EqualTo(2022));
+    }
+
+    [Test]
+    public void MultipleApksPreferAbiAcrossArchivesOverEntryOrder()
+    {
+        //armeabi binary in the first APK must not win over the preferred arm64 one in the second.
+        using var firstApk = CreateZip(
+            ("lib/armeabi-v7a/libil2cpp.so", Encoding.UTF8.GetBytes("armv7-binary")),
+            ("assets/bin/Data/Managed/Metadata/global-metadata.dat", MetadataSentinel),
+            ("assets/bin/Data/globalgamemanagers", GlobalGameManagersBytes("2022.3.35f1"))
+        );
+        using var secondApk = CreateZip(
+            ("lib/arm64-v8a/libil2cpp.so", BinarySentinel)
+        );
+
+        var extracted = ApkGameExtractor.ExtractFromMultipleApks(
+            new Stream[] { firstApk, secondApk },
+            _outputDir,
+            ApkGameExtractor.AndroidAbiPreference);
+
+        Assert.That(File.ReadAllBytes(extracted.PathToAssembly), Is.EqualTo(BinarySentinel));
+    }
+
     private static byte[] GlobalGameManagersBytes(string unityVersion)
     {
         //LibCpp2IlMain.GetVersionFromGlobalGameManagers reads the null-terminated version

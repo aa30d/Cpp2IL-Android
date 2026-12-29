@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Threading.Tasks;
 using Android.App;
 using Android.Content;
+using Android.Content.PM;
 using Android.Graphics;
 using Android.OS;
 using Android.Views;
@@ -13,18 +15,20 @@ using Cpp2IL.Core.Api;
 using Cpp2IL.Core.Logging;
 using Cpp2IL.Core.Utils;
 using Uri = Android.Net.Uri;
+using AndroidManifestPermission = Android.Manifest.Permission;
 
 namespace Cpp2IL.Android;
 
 /// <summary>
-/// Cpp2IL for Android: pick an APK/XAPK/APKM with the Storage Access Framework, run
-/// Cpp2IL.Core on it in-process, and read the output from the app's external files
-/// directory. No broad storage or network permission is needed for any of that.
+/// Cpp2IL for Android: pick an APK/XAPK/APKM file, or pick an already-installed app,
+/// run Cpp2IL.Core on it in-process, and read the output from
+/// Download/Cpp2IL/&lt;package name&gt; in the device's public Downloads folder.
 /// </summary>
 [Activity(Label = "Cpp2IL", MainLauncher = true, Exported = true, Theme = "@android:style/Theme.Material.NoActionBar")]
 public class MainActivity : Activity
 {
     private const int PickFileRequestCode = 1001;
+    private const int StoragePermissionRequestCode = 1002;
     private const int MaxLogLinesBeforeTrim = 800;
 
     //Cpp2IL.Core's Logger is a set of static events, and the activity can be recreated
@@ -34,6 +38,10 @@ public class MainActivity : Activity
     private static bool _loggerAttached;
 
     private TextView _selectedFileTextView = null!;
+    private Spinner _installedAppSpinner = null!;
+    private CheckBox _unityOnlyCheckBox = null!;
+    private Button _refreshInstalledButton = null!;
+    private TextView _outputPathTextView = null!;
     private Spinner _outputFormatSpinner = null!;
     private readonly List<CheckBox> _processingLayerCheckBoxes = [];
     private CheckBox _lowMemoryCheckBox = null!;
@@ -45,11 +53,26 @@ public class MainActivity : Activity
 
     private string? _inputFilePath;
     private string? _inputDisplayName;
+    private InstalledApp? _selectedInstalledApp;
+    private List<InstalledApp> _installedApps = [];
+    private string? _pendingInstalledPackageName;
+    private int _installedAppsGeneration;
     private List<Cpp2IlOutputFormat> _availableFormats = [];
     private bool _formatsLoaded;
     private bool _isRunning;
     private int _logLineCount;
     private PowerManager.WakeLock? _wakeLock;
+
+    private sealed class InstalledApp
+    {
+        public required string Label { get; init; }
+        public required string PackageName { get; init; }
+
+        /// <summary>Base APK first, then any split APKs of the installed app.</summary>
+        public required IReadOnlyList<string> ApkPaths { get; init; }
+
+        public bool HasLibIl2Cpp { get; init; }
+    }
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -60,13 +83,16 @@ public class MainActivity : Activity
 
         _inputFilePath = savedInstanceState?.GetString("inputFilePath");
         _inputDisplayName = savedInstanceState?.GetString("inputDisplayName");
+        _pendingInstalledPackageName = savedInstanceState?.GetString("installedPackageName");
 
         BuildUi();
 
         if (_inputFilePath != null)
             UpdateSelectedFileText();
 
-        Logger.InfoNewline("Cpp2IL for Android ready. Pick an APK, XAPK or APKM to get started.");
+        Logger.InfoNewline("Cpp2IL for Android ready. Pick an installed app below, or pick an APK/XAPK/APKM file.");
+
+        RefreshInstalledApps();
 
         //Plugin initialisation scans assemblies; keep it off the UI thread.
         _ = Task.Run(() =>
@@ -109,6 +135,7 @@ public class MainActivity : Activity
         base.OnSaveInstanceState(outState);
         outState.PutString("inputFilePath", _inputFilePath);
         outState.PutString("inputDisplayName", _inputDisplayName);
+        outState.PutString("installedPackageName", _selectedInstalledApp?.PackageName);
     }
 
     protected override void OnDestroy()
@@ -141,9 +168,28 @@ public class MainActivity : Activity
 
         root.AddView(new TextView(this)
         {
-            Text = "Reverse Unity IL2CPP games on-device: pick a game APK (or XAPK/APKM bundle), " +
-                   "choose an output format, and press Run. Output is written to the folder shown below.",
+            Text = "Reverse Unity IL2CPP games on-device: pick an installed app (or an APK/XAPK/APKM file), " +
+                   "choose an output format, and press Run. Output lands in Download/Cpp2IL/<package name>.",
         });
+
+        root.AddView(new TextView(this) { Text = "Installed apps:" }, TopMarginLayoutParams(16));
+
+        _installedAppSpinner = new Spinner(this);
+        _installedAppSpinner.ItemSelected += OnInstalledAppSelected;
+        root.AddView(_installedAppSpinner);
+
+        _unityOnlyCheckBox = new CheckBox(this)
+        {
+            Text = "Only show apps bundling libil2cpp.so (Unity games)",
+            Checked = true,
+        };
+        root.AddView(_unityOnlyCheckBox, TopMarginLayoutParams(4));
+
+        _refreshInstalledButton = new Button(this) { Text = "Refresh installed apps" };
+        _refreshInstalledButton.Click += (_, _) => RefreshInstalledApps();
+        root.AddView(_refreshInstalledButton, TopMarginLayoutParams(4));
+
+        root.AddView(new TextView(this) { Text = "Or pick a file:" }, TopMarginLayoutParams(16));
 
         _pickButton = new Button(this) { Text = "Pick APK / XAPK / APKM" };
         _pickButton.Click += OnPickClicked;
@@ -181,12 +227,12 @@ public class MainActivity : Activity
         };
         root.AddView(_progressBar, TopMarginLayoutParams(8));
 
-        var outputPathTextView = new TextView(this)
+        _outputPathTextView = new TextView(this)
         {
             Text = $"Output folder:\n{GetOutputRootDirectory()}",
         };
-        outputPathTextView.SetTextIsSelectable(true);
-        root.AddView(outputPathTextView, TopMarginLayoutParams(12));
+        _outputPathTextView.SetTextIsSelectable(true);
+        root.AddView(_outputPathTextView, TopMarginLayoutParams(12));
 
         var copyOutputButton = new Button(this) { Text = "Copy output folder path" };
         copyOutputButton.Click += (_, _) =>
@@ -239,14 +285,75 @@ public class MainActivity : Activity
         return (int)Android.Util.TypedValue.ApplyDimension(Android.Util.ComplexUnitType.Dip, value, Resources.DisplayMetrics);
     }
 
-    private string GetOutputRootDirectory()
+    /// <summary>
+    /// Final destination shown to the user: public Downloads/Cpp2IL/&lt;package or file name&gt;.
+    /// On API 29+ files are exported there through MediaStore (see ExportOutputToDownloads);
+    /// below that we write there directly after a runtime permission grant.
+    /// </summary>
+    private string GetOutputRootDirectory() => GetPublicDownloadDirectory();
+
+    private string GetPublicDownloadDirectory()
     {
-        //The app-specific external files dir needs no permission, is a real filesystem path
-        //Cpp2IL's output formats can write to, and is visible over USB / in Files as
-        //Android/data/dev.samboy063.cpp2il/files/cpp2il_out
-        var externalFilesDir = GetExternalFilesDir(null)?.AbsolutePath;
-        var baseDir = externalFilesDir ?? CacheDir?.AbsolutePath ?? "/data/local/tmp";
-        return Path.Combine(baseDir, "cpp2il_out");
+        return Path.Combine(GetPublicDownloadsBase(), "Cpp2IL", GetPackageFolderName());
+    }
+
+    private string GetStagingOutputDirectory()
+    {
+        //Cpp2IL's output formats write many files by filesystem path, which scoped storage
+        //does not allow into public Downloads on API 29+. On those versions we run into the
+        //app-specific external files dir and then export file-by-file via MediaStore.
+        var externalFilesDir = GetExternalFilesDir(null)?.AbsolutePath ?? CacheDir.AbsolutePath;
+        return Path.Combine(externalFilesDir, "cpp2il_staging", GetPackageFolderName());
+    }
+
+    private string GetPublicDownloadsBase()
+    {
+        var downloadsDir = Android.OS.Environment.GetExternalStoragePublicDirectory(Android.OS.Environment.DirectoryDownloads);
+        return downloadsDir?.AbsolutePath ?? "/storage/emulated/0/Download";
+    }
+
+    private string GetPackageFolderName()
+    {
+        if (_selectedInstalledApp != null)
+            return SanitizeFolderName(_selectedInstalledApp.PackageName);
+
+        if (_inputDisplayName != null)
+            return SanitizeFolderName(Path.GetFileNameWithoutExtension(_inputDisplayName));
+
+        return "unknown";
+    }
+
+    private static string SanitizeFolderName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return "unknown";
+
+        var sanitized = string.Concat(name.Select(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '_')).Trim('.', '_');
+        return string.IsNullOrWhiteSpace(sanitized) ? "unknown" : sanitized;
+    }
+
+    private void UpdateOutputPathText()
+    {
+        if (_outputPathTextView != null)
+            _outputPathTextView.Text = $"Output folder:\n{GetOutputRootDirectory()}";
+    }
+
+    private bool HasSelection() => _selectedInstalledApp != null || _inputFilePath != null;
+
+    private IReadOnlyList<string> GetSelectedInputPaths()
+    {
+        if (_selectedInstalledApp != null)
+            return _selectedInstalledApp.ApkPaths;
+
+        return _inputFilePath != null ? [_inputFilePath] : Array.Empty<string>();
+    }
+
+    private string? GetSelectedInputDisplayName()
+    {
+        if (_selectedInstalledApp != null)
+            return $"{_selectedInstalledApp.PackageName}.apk";
+
+        return _inputDisplayName;
     }
 
     private void OnPickClicked(object? sender, EventArgs e)
@@ -295,6 +402,8 @@ public class MainActivity : Activity
 
                 RunOnUiThread(() =>
                 {
+                    _selectedInstalledApp = null;
+                    _pendingInstalledPackageName = null;
                     _inputDisplayName = displayName;
                     _inputFilePath = localPath;
                     UpdateSelectedFileText();
@@ -359,15 +468,18 @@ public class MainActivity : Activity
         if (_isRunning)
             return;
 
-        if (_inputFilePath == null || _inputDisplayName == null)
+        var inputPaths = GetSelectedInputPaths();
+        if (inputPaths.Count == 0)
         {
-            AppendLog("Pick an APK/XAPK/APKM first.");
+            AppendLog("Pick an installed app, or an APK/XAPK/APKM file, first.");
             return;
         }
 
-        if (!File.Exists(_inputFilePath))
+        var missingPath = inputPaths.FirstOrDefault(path => !File.Exists(path));
+        if (missingPath != null)
         {
-            AppendLog("The copied input file is gone (Android may have cleared the cache). Please pick the file again.");
+            AppendLog($"A selected input file is gone: {missingPath}. The app may have been uninstalled/updated, or Android cleared the cache - please select again.");
+            _selectedInstalledApp = null;
             _inputFilePath = null;
             _inputDisplayName = null;
             UpdateSelectedFileText();
@@ -382,12 +494,31 @@ public class MainActivity : Activity
             return;
         }
 
+        var packageFolderName = GetPackageFolderName();
+        var useStagingDirectory = Build.VERSION.SdkInt >= 29;
+
+        if (!useStagingDirectory)
+        {
+            //Pre-API-29 we write straight into public Downloads, which needs the runtime
+            //storage permission. Ask now; the user taps Run again after granting.
+            if (CheckSelfPermission(AndroidManifestPermission.WriteExternalStorage) != Permission.Granted)
+            {
+                RequestPermissions([AndroidManifestPermission.WriteExternalStorage], StoragePermissionRequestCode);
+                AppendLog("Storage permission is needed on this Android version to write to Download/Cpp2IL. Grant it, then tap Run again.");
+                return;
+            }
+        }
+
+        var outputRootForRun = useStagingDirectory
+            ? GetStagingOutputDirectory()
+            : GetPublicDownloadDirectory();
+
         var request = new Cpp2IlRunRequest
         {
-            InputFilePath = _inputFilePath,
-            InputFileName = _inputDisplayName,
+            InputFilePaths = inputPaths,
+            InputFileName = GetSelectedInputDisplayName(),
             ExtractionDirectory = Path.Combine(CacheDir.AbsolutePath, "extracted"),
-            OutputRootDirectory = GetOutputRootDirectory(),
+            OutputRootDirectory = outputRootForRun,
             OutputFormatId = _availableFormats[selectedPosition].OutputFormatId,
             ProcessingLayerIds = _processingLayerCheckBoxes.Where(c => c.Checked).Select(c => (string)c.Tag!).ToList(),
             LowMemoryMode = _lowMemoryCheckBox.Checked,
@@ -401,9 +532,48 @@ public class MainActivity : Activity
         {
             AppendLog($"Running Cpp2IL ({request.OutputFormatId}) on {request.InputFileName} - this can take a while on large games. Keep the app open.");
 
-            await Task.Run(() => Cpp2IlRunner.Run(request));
+            await Task.Run(() =>
+            {
+                //Staging may hold a previous run's output for this package; clear it so the
+                //MediaStore export below only exports this run's files.
+                if (useStagingDirectory && Directory.Exists(outputRootForRun))
+                    Directory.Delete(outputRootForRun, true);
 
-            AppendLog($"Done. Output is in:\n{request.OutputRootDirectory}");
+                Cpp2IlRunner.Run(request);
+            });
+
+            if (useStagingDirectory)
+            {
+                var (exportedCount, failedCount) = await Task.Run(() => ExportOutputToDownloads(outputRootForRun, packageFolderName));
+                var publicFolder = $"Download/Cpp2IL/{packageFolderName}";
+
+                AppendLog($"Exported {exportedCount} file(s) to {publicFolder}." +
+                          (failedCount > 0 ? $" {failedCount} file(s) failed to export - see log above." : ""));
+
+                if (failedCount == 0)
+                {
+                    await Task.Run(() =>
+                    {
+                        try
+                        {
+                            if (Directory.Exists(outputRootForRun))
+                                Directory.Delete(outputRootForRun, true);
+                        }
+                        catch (Exception)
+                        {
+                            //Best effort staging cleanup.
+                        }
+                    });
+                }
+                else
+                {
+                    AppendLog($"Staging copy kept at {outputRootForRun} (visible under Android/data as usual).");
+                }
+            }
+            else
+            {
+                AppendLog($"Done. Output is in:\n{outputRootForRun}");
+            }
         }
         catch (Exception runException)
         {
@@ -422,20 +592,279 @@ public class MainActivity : Activity
         _isRunning = running;
         _progressBar.Visibility = running ? ViewStates.Visible : ViewStates.Gone;
         _pickButton.Enabled = !running;
+        _refreshInstalledButton.Enabled = !running;
+        _installedAppSpinner.Enabled = !running;
         UpdateRunButton();
     }
 
     private void UpdateRunButton()
     {
-        _runButton.Enabled = !_isRunning && _formatsLoaded && _inputFilePath != null;
+        _runButton.Enabled = !_isRunning && _formatsLoaded && HasSelection();
         _runButton.Text = _isRunning ? "Running..." : "Run Cpp2IL";
     }
 
     private void UpdateSelectedFileText()
     {
-        _selectedFileTextView.Text = _inputFilePath == null
-            ? "No file selected yet."
-            : $"Selected: {_inputDisplayName}";
+        if (_selectedInstalledApp != null)
+        {
+            var splitInfo = _selectedInstalledApp.ApkPaths.Count > 1
+                ? $" ({_selectedInstalledApp.ApkPaths.Count - 1} split APK(s))"
+                : "";
+            _selectedFileTextView.Text = $"Selected installed app: {_selectedInstalledApp.Label} ({_selectedInstalledApp.PackageName}){splitInfo}";
+        }
+        else if (_inputFilePath != null)
+        {
+            _selectedFileTextView.Text = $"Selected file: {_inputDisplayName}";
+        }
+        else
+        {
+            _selectedFileTextView.Text = "No file or installed app selected yet.";
+        }
+
+        UpdateOutputPathText();
+    }
+
+    private void OnInstalledAppSelected(object? sender, AdapterView.ItemSelectedEventArgs e)
+    {
+        if (_isRunning)
+            return;
+
+        if (e.Position < 0 || e.Position >= _installedApps.Count)
+            return;
+
+        //Programmatic selection (e.g. restoring after rotation) also lands here, which is
+        //exactly what we want - it (re)selects that app as the run input.
+        _selectedInstalledApp = _installedApps[e.Position];
+        _pendingInstalledPackageName = null;
+
+        //An installed app selection overrides any picked file (and vice versa).
+        _inputFilePath = null;
+        _inputDisplayName = null;
+
+        UpdateSelectedFileText();
+        UpdateRunButton();
+    }
+
+    private async void RefreshInstalledApps()
+    {
+        if (_isRunning || _refreshInstalledButton == null)
+            return;
+
+        var generation = ++_installedAppsGeneration;
+        var unityOnly = _unityOnlyCheckBox.Checked;
+
+        _refreshInstalledButton.Enabled = false;
+        _refreshInstalledButton.Text = "Loading apps...";
+        AppendLog("Scanning installed apps" + (unityOnly ? " for libil2cpp.so (this opens every APK's table of contents - it can take a few seconds)..." : "..."));
+
+        try
+        {
+            var apps = await Task.Run(() => LoadInstalledApps(unityOnly));
+
+            if (generation != _installedAppsGeneration)
+                return;
+
+            RunOnUiThread(() =>
+            {
+                if (generation != _installedAppsGeneration)
+                    return;
+
+                _installedApps = apps;
+
+                var labels = apps.Select(app =>
+                    $"{app.Label} ({app.PackageName})" + (app.HasLibIl2Cpp ? " - libil2cpp.so" : "")).ToArray();
+                var adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, labels);
+                adapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+                _installedAppSpinner.Adapter = adapter;
+
+                var restorePackageName = _pendingInstalledPackageName ?? _selectedInstalledApp?.PackageName;
+                var restoreIndex = restorePackageName == null
+                    ? -1
+                    : apps.FindIndex(app => app.PackageName == restorePackageName);
+
+                _pendingInstalledPackageName = null;
+
+                if (restoreIndex >= 0)
+                {
+                    //Fires OnInstalledAppSelected, which updates the selection UI.
+                    _installedAppSpinner.SetSelection(restoreIndex);
+                }
+
+                _refreshInstalledButton.Enabled = true;
+                _refreshInstalledButton.Text = "Refresh installed apps";
+
+                AppendLog($"Found {apps.Count} installed app(s)" + (unityOnly ? " bundling libil2cpp.so." : "."));
+
+                UpdateSelectedFileText();
+                UpdateRunButton();
+            });
+        }
+        catch (Exception loadException)
+        {
+            if (generation != _installedAppsGeneration)
+                return;
+
+            RunOnUiThread(() =>
+            {
+                _refreshInstalledButton.Enabled = true;
+                _refreshInstalledButton.Text = "Refresh installed apps";
+                AppendLog($"Failed to list installed apps: {loadException.Message}");
+            });
+        }
+    }
+
+    private List<InstalledApp> LoadInstalledApps(bool unityOnly)
+    {
+        var result = new List<InstalledApp>();
+        var packageManager = PackageManager;
+        var installedApps = packageManager.GetInstalledApplications(PackageInfoFlags.None);
+
+        if (installedApps == null)
+            return result;
+
+        foreach (var appInfo in installedApps)
+        {
+            try
+            {
+                var packageName = appInfo.PackageName;
+                if (string.IsNullOrEmpty(packageName) || packageName == PackageName)
+                    continue;
+
+                //User apps only - system apps aren't Unity games, and there are hundreds of them.
+                if ((appInfo.Flags & ApplicationInfoFlags.System) != 0)
+                    continue;
+
+                var sourceDir = appInfo.SourceDir;
+                if (string.IsNullOrEmpty(sourceDir))
+                    continue;
+
+                var apkPaths = new List<string> { sourceDir };
+                if (appInfo.SplitSourceDirs != null)
+                {
+                    foreach (var splitPath in appInfo.SplitSourceDirs)
+                    {
+                        if (!string.IsNullOrEmpty(splitPath))
+                            apkPaths.Add(splitPath);
+                    }
+                }
+
+                var hasLibIl2Cpp = apkPaths.Any(ApkContainsLibIl2Cpp);
+                if (unityOnly && !hasLibIl2Cpp)
+                    continue;
+
+                string label;
+                try
+                {
+                    label = packageManager.GetApplicationLabel(appInfo) ?? packageName;
+                }
+                catch (Exception)
+                {
+                    label = packageName;
+                }
+
+                result.Add(new InstalledApp
+                {
+                    Label = label,
+                    PackageName = packageName,
+                    ApkPaths = apkPaths,
+                    HasLibIl2Cpp = hasLibIl2Cpp,
+                });
+            }
+            catch (Exception)
+            {
+                //Skip apps whose info can't be read (removed mid-scan, permission quirks, ...).
+            }
+        }
+
+        result.Sort((a, b) => string.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase));
+        return result;
+    }
+
+    private static bool ApkContainsLibIl2Cpp(string apkPath)
+    {
+        try
+        {
+            using var stream = File.OpenRead(apkPath);
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+            return archive.Entries.Any(entry => entry.FullName.EndsWith("libil2cpp.so"));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Copies a finished run's staging output into public Downloads/Cpp2IL/&lt;package&gt; via
+    /// MediaStore - the only way an app targeting API 29+ can write there without the
+    /// All Files Access permission. Existing files with the same name are kept by Android
+    /// under a modified name, so re-runs don't clobber earlier dumps.
+    /// </summary>
+    private (int ExportedCount, int FailedCount) ExportOutputToDownloads(string stagingRoot, string packageFolderName)
+    {
+        var exportedCount = 0;
+        var failedCount = 0;
+
+        if (!Directory.Exists(stagingRoot))
+            return (0, 0);
+
+        foreach (var file in Directory.EnumerateFiles(stagingRoot, "*", SearchOption.AllDirectories))
+        {
+            try
+            {
+                var relativePath = Path.GetRelativePath(stagingRoot, file);
+                var relativeDirectory = Path.GetDirectoryName(relativePath);
+                var mediaRelativePath = $"Download/Cpp2IL/{packageFolderName}" +
+                                        (string.IsNullOrEmpty(relativeDirectory)
+                                            ? ""
+                                            : "/" + relativeDirectory.Replace('\\', '/'));
+
+                var values = new ContentValues();
+                values.Put("_display_name", Path.GetFileName(file));
+                values.Put("mime_type", GetMimeTypeForFile(file));
+                values.Put("relative_path", mediaRelativePath);
+                values.Put("is_pending", Java.Lang.Integer.ValueOf(1));
+
+                var destinationUri = ContentResolver.Insert(MediaStore.Downloads.ExternalContentUri, values)
+                                     ?? throw new InvalidOperationException("MediaStore.Insert returned no Uri for " + file);
+
+                using (var outputStream = ContentResolver.OpenOutputStream(destinationUri)
+                                           ?? throw new InvalidOperationException("Could not open an output stream for " + file))
+                using (var inputStream = File.OpenRead(file))
+                {
+                    inputStream.CopyTo(outputStream);
+                    outputStream.Flush();
+                }
+
+                var completedValues = new ContentValues();
+                completedValues.Put("is_pending", Java.Lang.Integer.ValueOf(0));
+                //The trailing casts pin this to the (uri, values, selection, selectionArgs)
+                //overload - the all-null call is ambiguous with the Bundle overload.
+                ContentResolver.Update(destinationUri, completedValues, (string?)null, (string[]?)null);
+
+                exportedCount++;
+            }
+            catch (Exception exportException)
+            {
+                failedCount++;
+                if (failedCount <= 3)
+                    AppendLogFromAnyThread("Fail", "Downloads", $"Failed to export {file}: {exportException.Message}");
+            }
+        }
+
+        return (exportedCount, failedCount);
+    }
+
+    private static string GetMimeTypeForFile(string path)
+    {
+        return Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".txt" or ".cs" or ".isil" => "text/plain",
+            ".json" => "application/json",
+            ".xml" => "text/xml",
+            ".zip" => "application/zip",
+            _ => "application/octet-stream",
+        };
     }
 
     private void AcquireWakeLock()

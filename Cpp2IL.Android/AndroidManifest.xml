@@ -3,14 +3,19 @@
   The launcher activity is declared both here and via the [Activity] attribute on
   MainActivity; the .NET Android build merges the two using the full type name below.
 
-  Deliberately no INTERNET and no broad storage permissions: input files are picked
-  through the Storage Access Framework (ACTION_OPEN_DOCUMENT) and output is written
-  to the app-specific external files directory, neither of which needs a permission.
+  Deliberately no INTERNET permission: everything happens on-device.
+  Input comes from the installed-apps list (QUERY_ALL_PACKAGES makes other apps
+  visible to PackageManager on Android 11+; this app is sideloaded, not Play-distributed)
+  or the Storage Access Framework file picker. Output goes to public
+  Download/Cpp2IL/<package>: via MediaStore on API 29+ (no permission needed), or by
+  direct file IO below API 29 behind WRITE_EXTERNAL_STORAGE (maxSdkVersion 28).
   WAKE_LOCK keeps the CPU awake during long dumps while the screen is on.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <application
         android:label="Cpp2IL"

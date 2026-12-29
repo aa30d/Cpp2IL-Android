@@ -174,6 +174,113 @@ public static class ApkGameExtractor
         return ExtractEntries(binary, globalMetadata, unityVersion, outputDirectory, source);
     }
 
+    /// <summary>
+    /// Extracts from several APKs at once: an installed app's base APK plus its split APKs.
+    /// Android app bundles often put <c>libil2cpp.so</c> only in an architecture config split
+    /// (<c>config.arm64_v8a.apk</c>) while the metadata lives in the base APK, so the binary,
+    /// metadata and Unity version are each searched for across all supplied APKs (in the given
+    /// order, base first) instead of having to live in the same file.
+    /// </summary>
+    /// <param name="apkStreams">The APKs to read, base APK first. Not disposed by this method.</param>
+    /// <param name="outputDirectory">Directory the two files are extracted into. Created if it does not exist.</param>
+    /// <param name="abiPreference">Android ABIs to look for under <c>lib/</c>, in preference order. Defaults to <see cref="DesktopAbiPreference"/>.</param>
+    /// <exception cref="InvalidDataException">A required entry could not be found in any of the APKs.</exception>
+    public static ExtractedApkGame ExtractFromMultipleApks(IReadOnlyList<Stream> apkStreams, string outputDirectory, IEnumerable<string>? abiPreference = null)
+    {
+        if (apkStreams == null || apkStreams.Count == 0)
+            throw new InvalidDataException("No APKs were supplied to extract from.");
+
+        if (apkStreams.Count == 1)
+            return ExtractSingleApk(apkStreams[0], outputDirectory, abiPreference);
+
+        abiPreference ??= DesktopAbiPreference;
+        var abiPreferenceList = abiPreference.ToList();
+        const string source = "APK";
+
+        Logger.InfoNewline($"Attempting to extract required files from {apkStreams.Count} APKs (base + splits)...", source);
+
+        var archives = new List<ZipArchive>();
+        try
+        {
+            foreach (var apkStream in apkStreams)
+                archives.Add(new ZipArchive(apkStream, ZipArchiveMode.Read, leaveOpen: true));
+
+            ZipArchiveEntry? binary = null;
+            var binaryApkIndex = -1;
+
+            //ABI preference is global across all APKs: an arm64 split should win over an
+            //armeabi one even if the armeabi binary sits in an earlier archive.
+            foreach (var abi in abiPreferenceList)
+            {
+                for (var i = 0; i < archives.Count && binary == null; i++)
+                {
+                    binary = archives[i].Entries.FirstOrDefault(e => e.FullName.EndsWith($"lib/{abi}/libil2cpp.so"));
+                    if (binary != null)
+                        binaryApkIndex = i;
+                }
+
+                if (binary != null)
+                    break;
+            }
+
+            if (binary == null)
+            {
+                for (var i = 0; i < archives.Count && binary == null; i++)
+                {
+                    binary = archives[i].Entries.FirstOrDefault(e => e.FullName.EndsWith("libil2cpp.so"));
+                    if (binary != null)
+                        binaryApkIndex = i;
+                }
+            }
+
+            ZipArchiveEntry? globalMetadata = null;
+            foreach (var archive in archives)
+            {
+                globalMetadata = archive.Entries.FirstOrDefault(e => e.FullName.EndsWith("assets/bin/Data/Managed/Metadata/global-metadata.dat"));
+                if (globalMetadata != null)
+                    break;
+            }
+
+            if (globalMetadata == null)
+            {
+                foreach (var archive in archives)
+                {
+                    globalMetadata = archive.Entries.FirstOrDefault(e => e.FullName.EndsWith("global-metadata.dat"));
+                    if (globalMetadata != null)
+                        break;
+                }
+            }
+
+            if (binary == null)
+                throw new InvalidDataException("Could not find libil2cpp.so inside any of the apks.");
+            if (globalMetadata == null)
+                throw new InvalidDataException("Could not find global-metadata.dat inside any of the apks");
+
+            var unityVersion = default(UnityVersion);
+            var foundVersion = false;
+            foreach (var archive in archives)
+            {
+                if (TryReadUnityVersionFromBundle(archive, source, out unityVersion))
+                {
+                    foundVersion = true;
+                    break;
+                }
+            }
+
+            if (!foundVersion)
+                throw new InvalidDataException("Could not find globalgamemanagers or data.unity3d inside any of the apks");
+
+            Logger.InfoNewline($"libil2cpp.so is in APK #{binaryApkIndex} of {archives.Count} ({binary.FullName})", source);
+
+            return ExtractEntries(binary, globalMetadata, unityVersion, outputDirectory, source);
+        }
+        finally
+        {
+            for (var i = archives.Count - 1; i >= 0; i--)
+                archives[i].Dispose();
+        }
+    }
+
     private static ExtractedApkGame ExtractEntries(ZipArchiveEntry binary, ZipArchiveEntry globalMetadata, UnityVersion unityVersion, string outputDirectory, string source)
     {
         Directory.CreateDirectory(outputDirectory);
@@ -219,13 +326,24 @@ public static class ApkGameExtractor
 
     private static UnityVersion ReadUnityVersionFromBundle(ZipArchive zipArchive, string source, string containerDescription = "apk")
     {
+        if (TryReadUnityVersionFromBundle(zipArchive, source, out var unityVersion))
+            return unityVersion;
+
+        throw new InvalidDataException($"Could not find globalgamemanagers or data.unity3d inside the {containerDescription}");
+    }
+
+    private static bool TryReadUnityVersionFromBundle(ZipArchive zipArchive, string source, out UnityVersion unityVersion)
+    {
         var globalgamemanagers = zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("assets/bin/Data/globalgamemanagers"))
                                  ?? zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("globalgamemanagers"));
         var dataUnity3d = zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("assets/bin/Data/data.unity3d"))
                           ?? zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("data.unity3d"));
 
         if (globalgamemanagers == null && dataUnity3d == null)
-            throw new InvalidDataException($"Could not find globalgamemanagers or data.unity3d inside the {containerDescription}");
+        {
+            unityVersion = default;
+            return false;
+        }
 
         if (globalgamemanagers != null)
         {
@@ -235,12 +353,14 @@ public static class ApkGameExtractor
             using var ggmStream = globalgamemanagers.Open();
             ReadExactly(ggmStream, ggmBytes, 0, ggmBytes.Length);
 
-            return LibCpp2IlMain.GetVersionFromGlobalGameManagers(ggmBytes);
+            unityVersion = LibCpp2IlMain.GetVersionFromGlobalGameManagers(ggmBytes);
+            return true;
         }
 
         Logger.InfoNewline("Reading data.unity3d to determine unity version...", source);
         using var du3dStream = dataUnity3d!.Open();
-        return LibCpp2IlMain.GetVersionFromDataUnity3D(du3dStream);
+        unityVersion = LibCpp2IlMain.GetVersionFromDataUnity3D(du3dStream);
+        return true;
     }
 
     private static void ReadExactly(Stream stream, byte[] buffer, int offset, int count)

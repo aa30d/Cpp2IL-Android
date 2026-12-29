@@ -72,8 +72,8 @@ same argument as above but pass in the path to the APK, and cpp2il will extract 
 ### Running it on Android
 
 There is also an Android app ([Cpp2IL.Android](Cpp2IL.Android/README.md)) built with .NET for Android,
-which runs Cpp2IL on-device: pick an APK/XAPK/APKM on the phone itself and get the dumped output in
-`Android/data/dev.samboy063.cpp2il/files/cpp2il_out`. See that folder's README for build instructions
+which runs Cpp2IL on-device: pick an installed app (or an APK/XAPK/APKM file) on the phone itself
+and get the dumped output in `Download/Cpp2IL/<package name>`. See that folder's README for build instructions
 and limitations (e.g. no external plugins, no native ARMv7 disassembly on-device yet).
 
 ### Supported Command Line Option Listing
