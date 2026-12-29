@@ -63,7 +63,6 @@ public class MainActivity : Activity
     private bool _formatsLoaded;
     private bool _isRunning;
     private int _logLineCount;
-    private PowerManager.WakeLock? _wakeLock;
 
     private sealed class InstalledApp
     {
@@ -872,16 +871,17 @@ public class MainActivity : Activity
 
     private void AcquireWakeLock()
     {
+        //Keep the screen (and therefore the CPU) awake while a run is in progress, so a
+        //long dump isn't paused by the device dozing mid-run. This binding has no
+        //WakeLockTypes enum for PowerManager.NewWakeLock, and KeepScreenOn needs no
+        //permission - it simply stops the screen timing out while we're in the foreground.
         try
         {
-            var powerManager = (PowerManager?)GetSystemService(PowerService);
-            _wakeLock ??= powerManager?.NewWakeLock(PowerManager.WakeLockTypes.Partial, "Cpp2IL:Dump");
-            //Bound the lock so a forgotten run can never keep the phone awake forever.
-            _wakeLock?.Acquire(4 * 60 * 60 * 1000L);
+            Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
         }
         catch (Exception)
         {
-            //A wake lock is nice to have; never fail a run over it.
+            //Nice to have; never fail a run over it.
         }
     }
 
@@ -889,8 +889,7 @@ public class MainActivity : Activity
     {
         try
         {
-            if (_wakeLock?.IsHeld == true)
-                _wakeLock.Release();
+            Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
         }
         catch (Exception)
         {

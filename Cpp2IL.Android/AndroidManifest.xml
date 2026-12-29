@@ -9,11 +9,10 @@
   or the Storage Access Framework file picker. Output goes to public
   Download/Cpp2IL/<package>: via MediaStore on API 29+ (no permission needed), or by
   direct file IO below API 29 behind WRITE_EXTERNAL_STORAGE (maxSdkVersion 28).
-  WAKE_LOCK keeps the CPU awake during long dumps while the screen is on.
+  Long dumps keep the screen on via WindowManagerFlags.KeepScreenOn (no permission needed).
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 

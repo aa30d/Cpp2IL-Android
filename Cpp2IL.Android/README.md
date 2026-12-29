@@ -50,7 +50,7 @@ tool itself under Android, via [\.NET for Android](https://learn.microsoft.com/e
   This app is sideloaded rather than Play-distributed, so it declares it; on the Play
   Store that permission would need a justification/declaration.
 - **Keep the app in the foreground while a dump runs.** The run happens in the
-  activity (with a wake lock); putting the app in the background for a long time may
+  activity (with the screen kept on); putting the app in the background for a long time may
   get the process killed by Android. A foreground service is the known fix — see below.
 - **Big games are big.** A full `dll_il_recovery` run over a large game can take a
   long time and a lot of RAM on a phone. Start with `dummydll` to sanity-check a game,
