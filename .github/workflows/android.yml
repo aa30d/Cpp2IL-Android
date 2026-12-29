@@ -52,3 +52,16 @@ jobs:
                     name: Cpp2IL-Android-${{ matrix.runtimeIdentifier }}
                     path: Cpp2IL.Android/bin/Release/net10.0-android/${{ matrix.runtimeIdentifier }}/publish/*.apk
                     if-no-files-found: error
+
+    #The upstream .NET Core workflow only runs tests for the SamboyCoding repo, so on this
+    #fork/branch the extractor tests would otherwise never run. They are fast and desktop-only.
+    test-core:
+        name: Core tests (extractor)
+        runs-on: ubuntu-latest
+        steps:
+            -   uses: actions/checkout@v7
+            -   uses: actions/setup-dotnet@v6.1.0
+                with:
+                    dotnet-version: 10.x
+            -   name: Run Cpp2IL.Core tests
+                run: dotnet test Cpp2IL.Core.Tests/Cpp2IL.Core.Tests.csproj -c Release
