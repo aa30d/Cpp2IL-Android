@@ -15,6 +15,7 @@ using Cpp2IL.Core.Api;
 using Cpp2IL.Core.Logging;
 using Cpp2IL.Core.Utils;
 using Uri = Android.Net.Uri;
+using Path = System.IO.Path;
 using AndroidManifestPermission = Android.Manifest.Permission;
 
 namespace Cpp2IL.Android;
@@ -110,8 +111,8 @@ public class MainActivity : Activity
                     _formatsLoaded = true;
 
                     var labels = formats.Select(f => $"{f.OutputFormatId} — {f.OutputFormatName}").ToArray();
-                    var adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, labels);
-                    adapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+                    var adapter = new ArrayAdapter<string>(this, global::Android.Resource.Layout.SimpleSpinnerItem, labels);
+                    adapter.SetDropDownViewResource(global::Android.Resource.Layout.SimpleSpinnerDropDownItem);
                     _outputFormatSpinner.Adapter = adapter;
 
                     //Start with the cheap, robust format: a full IL-recovery run over a whole
@@ -162,7 +163,7 @@ public class MainActivity : Activity
         {
             Text = "Cpp2IL for Android",
         };
-        title.SetTextSize(Android.Util.ComplexUnitType.Dip, 22);
+        title.SetTextSize(global::Android.Util.ComplexUnitType.Dip, 22);
         title.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Normal);
         root.AddView(title);
 
@@ -238,7 +239,8 @@ public class MainActivity : Activity
         copyOutputButton.Click += (_, _) =>
         {
             var clipboard = (ClipboardManager?)GetSystemService(ClipboardService);
-            clipboard?.SetPrimaryClip(ClipData.NewPlainText("Cpp2IL output folder", GetOutputRootDirectory()));
+            if (clipboard != null)
+                clipboard.PrimaryClip = ClipData.NewPlainText("Cpp2IL output folder", GetOutputRootDirectory());
             AppendLog("Copied output folder path to the clipboard.");
         };
         root.AddView(copyOutputButton, TopMarginLayoutParams(8));
@@ -249,7 +251,7 @@ public class MainActivity : Activity
         {
             Typeface = Typeface.Monospace,
         };
-        _logTextView.SetTextSize(Android.Util.ComplexUnitType.Dip, 11);
+        _logTextView.SetTextSize(global::Android.Util.ComplexUnitType.Dip, 11);
 
         _logScrollView = new ScrollView(this);
         _logScrollView.AddView(_logTextView);
@@ -282,7 +284,7 @@ public class MainActivity : Activity
 
     private int Dp(float value)
     {
-        return (int)Android.Util.TypedValue.ApplyDimension(Android.Util.ComplexUnitType.Dip, value, Resources.DisplayMetrics);
+        return (int)global::Android.Util.TypedValue.ApplyDimension(global::Android.Util.ComplexUnitType.Dip, value, Resources.DisplayMetrics);
     }
 
     /// <summary>
@@ -308,7 +310,7 @@ public class MainActivity : Activity
 
     private string GetPublicDownloadsBase()
     {
-        var downloadsDir = Android.OS.Environment.GetExternalStoragePublicDirectory(Android.OS.Environment.DirectoryDownloads);
+        var downloadsDir = global::Android.OS.Environment.GetExternalStoragePublicDirectory(global::Android.OS.Environment.DirectoryDownloads);
         return downloadsDir?.AbsolutePath ?? "/storage/emulated/0/Download";
     }
 
@@ -673,8 +675,8 @@ public class MainActivity : Activity
 
                 var labels = apps.Select(app =>
                     $"{app.Label} ({app.PackageName})" + (app.HasLibIl2Cpp ? " - libil2cpp.so" : "")).ToArray();
-                var adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, labels);
-                adapter.SetDropDownViewResource(Android.Resource.Layout.SimpleSpinnerDropDownItem);
+                var adapter = new ArrayAdapter<string>(this, global::Android.Resource.Layout.SimpleSpinnerItem, labels);
+                adapter.SetDropDownViewResource(global::Android.Resource.Layout.SimpleSpinnerDropDownItem);
                 _installedAppSpinner.Adapter = adapter;
 
                 var restorePackageName = _pendingInstalledPackageName ?? _selectedInstalledApp?.PackageName;
@@ -920,7 +922,7 @@ public class MainActivity : Activity
             return;
 
         //Mirror to logcat (tag: Cpp2IL) so a full log is available after the in-app log is trimmed.
-        Android.Util.Log.Info("Cpp2IL", line);
+        global::Android.Util.Log.Info("Cpp2IL", line);
 
         _logTextView.Append(line + "\n");
         _logLineCount += line.Count(c => c == '\n') + 1;
