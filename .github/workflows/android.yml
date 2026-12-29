@@ -32,17 +32,17 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             -   uses: actions/checkout@v7
-            -   uses: actions/setup-java@v4
+            -   uses: actions/setup-java@v5
                 with:
                     distribution: temurin
                     java-version: '17'
-            -   uses: android-actions/setup-android@v3
             -   uses: actions/setup-dotnet@v6.1.0
                 with:
                     dotnet-version: 10.x
             -   name: Install Android workload
-                #Installs the required Android SDK components into the SDK location
-                #provided by setup-android.
+                #Installs the Android SDK components this workload targets. (No separate
+                #Android SDK setup action: it failed in CI, and the workload installer
+                #already provisions exactly the platform/build-tools it needs.)
                 run: dotnet workload install android
             -   name: Build APK
                 run: dotnet publish Cpp2IL.Android/Cpp2IL.Android.csproj -c Release -f net10.0-android -r ${{ matrix.runtimeIdentifier }} -p:AndroidPackageFormat=apk
