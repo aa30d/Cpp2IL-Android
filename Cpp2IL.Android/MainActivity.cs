@@ -902,22 +902,35 @@ public class MainActivity : Activity
 
     private void OnRunnerProgress(string label, int current, int total)
     {
-        //Invoked from the runner's background thread.
-        RunOnUiThread(() =>
+        //Invoked from the runner's background thread. The activity may be gone by then
+        //(rotation, back press), in which case there is nothing left to update.
+        if (IsFinishing || (_isRunning == false))
+            return;
+
+        try
         {
-            if (total > 0)
-            {
-                _progressBar.Indeterminate = false;
-                _progressBar.Max = Math.Max(total, 1);
-                _progressBar.Progress = Math.Min(current, total);
-                SetStatus($"{label}: {current} / {total}");
-            }
-            else
-            {
-                _progressBar.Indeterminate = true;
-                SetStatus(label);
-            }
-        });
+            RunOnUiThread(() => ApplyProgress(label, current, total));
+        }
+        catch (Exception)
+        {
+            //Progress display is best-effort; the log view carries the details.
+        }
+    }
+
+    private void ApplyProgress(string label, int current, int total)
+    {
+        if (total > 0)
+        {
+            _progressBar.Indeterminate = false;
+            _progressBar.Max = Math.Max(total, 1);
+            _progressBar.Progress = Math.Min(current, total);
+            SetStatus($"{label}: {current} / {total}");
+        }
+        else
+        {
+            _progressBar.Indeterminate = true;
+            SetStatus(label);
+        }
     }
 
     private void SetStatus(string text, bool isError = false, bool isSuccess = false)
