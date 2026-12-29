@@ -50,6 +50,7 @@ public class MainActivity : Activity
     private Button _pickButton = null!;
     private Button _runButton = null!;
     private ProgressBar _progressBar = null!;
+    private TextView _statusTextView = null!;
     private TextView _logTextView = null!;
     private ScrollView _logScrollView = null!;
 
@@ -222,9 +223,17 @@ public class MainActivity : Activity
         _runButton.Click += OnRunClicked;
         root.AddView(_runButton, TopMarginLayoutParams(12));
 
-        _progressBar = new ProgressBar(this)
+        _statusTextView = new TextView(this)
+        {
+            Text = "Idle - pick an installed app or a file above, then tap Run Cpp2IL.",
+        };
+        root.AddView(_statusTextView, TopMarginLayoutParams(8));
+
+        _progressBar = new ProgressBar(this, null, global::Android.Resource.Attribute.ProgressBarStyleHorizontal)
         {
             Visibility = ViewStates.Gone,
+            Indeterminate = true,
+            Max = 100,
         };
         root.AddView(_progressBar, TopMarginLayoutParams(8));
 
@@ -525,9 +534,11 @@ public class MainActivity : Activity
             ProcessingLayerIds = _processingLayerCheckBoxes.Where(c => c.Checked).Select(c => (string)c.Tag!).ToList(),
             LowMemoryMode = _lowMemoryCheckBox.Checked,
             AbiPreference = ApkGameExtractor.AndroidAbiPreference,
+            ProgressCallback = OnRunnerProgress,
         };
 
         SetRunningUi(true);
+        SetStatus("Running... keep the app open - large games can take a while.");
         AcquireWakeLock();
 
         try
@@ -554,6 +565,17 @@ public class MainActivity : Activity
 
                 if (failedCount == 0)
                 {
+                    SetStatus($"Finished - {exportedCount} file(s) in {publicFolder}", isSuccess: true);
+                    ShowToast($"Cpp2IL finished - output in {publicFolder}");
+                }
+                else
+                {
+                    SetStatus($"Finished with {failedCount} export failure(s) - see log.", isError: true);
+                    ShowToast($"Cpp2IL finished with {failedCount} export failure(s) - see log.");
+                }
+
+                if (failedCount == 0)
+                {
                     await Task.Run(() =>
                     {
                         try
@@ -575,11 +597,15 @@ public class MainActivity : Activity
             else
             {
                 AppendLog($"Done. Output is in:\n{outputRootForRun}");
+                SetStatus($"Finished - output in Download/Cpp2IL/{packageFolderName}", isSuccess: true);
+                ShowToast($"Cpp2IL finished - output in Download/Cpp2IL/{packageFolderName}");
             }
         }
         catch (Exception runException)
         {
             AppendLog($"Failed: {runException.Message}");
+            SetStatus($"Failed: {runException.Message}", isError: true);
+            ShowToast($"Cpp2IL failed: {runException.Message}");
             Logger.ErrorNewline(runException.ToString());
         }
         finally
@@ -593,6 +619,11 @@ public class MainActivity : Activity
     {
         _isRunning = running;
         _progressBar.Visibility = running ? ViewStates.Visible : ViewStates.Gone;
+        if (running)
+        {
+            _progressBar.Indeterminate = true;
+            _progressBar.Progress = 0;
+        }
         _pickButton.Enabled = !running;
         _refreshInstalledButton.Enabled = !running;
         _installedAppSpinner.Enabled = !running;
@@ -867,6 +898,52 @@ public class MainActivity : Activity
             ".zip" => "application/zip",
             _ => "application/octet-stream",
         };
+    }
+
+    private void OnRunnerProgress(string label, int current, int total)
+    {
+        //Invoked from the runner's background thread.
+        RunOnUiThread(() =>
+        {
+            if (total > 0)
+            {
+                _progressBar.Indeterminate = false;
+                _progressBar.Max = Math.Max(total, 1);
+                _progressBar.Progress = Math.Min(current, total);
+                SetStatus($"{label}: {current} / {total}");
+            }
+            else
+            {
+                _progressBar.Indeterminate = true;
+                SetStatus(label);
+            }
+        });
+    }
+
+    private void SetStatus(string text, bool isError = false, bool isSuccess = false)
+    {
+        if (_statusTextView == null)
+            return;
+
+        _statusTextView.Text = text;
+        //TextView.SetTextColor(int) with AARRGGBB literals, kept dark enough for the light theme.
+        _statusTextView.SetTextColor(isError
+            ? unchecked((int)0xFFB91C1C)
+            : isSuccess
+                ? unchecked((int)0xFF15803D)
+                : unchecked((int)0xFF1F2430));
+    }
+
+    private void ShowToast(string message)
+    {
+        try
+        {
+            Toast.MakeText(this, message, ToastLength.Long)?.Show();
+        }
+        catch (Exception)
+        {
+            //A toast is nice-to-have feedback; the status line and log carry the same message.
+        }
     }
 
     private void AcquireWakeLock()

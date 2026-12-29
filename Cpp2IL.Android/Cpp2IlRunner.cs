@@ -36,6 +36,14 @@ public sealed class Cpp2IlRunRequest
     /// <summary>Enables Cpp2IL's low-memory mode (periodic forced collections). Recommended on mobile.</summary>
     public bool LowMemoryMode { get; init; } = true;
 
+    /// <summary>
+    /// Optional progress reporting: (stage label, current, total). A total of 0 means
+    /// "indeterminate, just show the label" (used for extraction/loading/output stages);
+    /// processing layers that report real counts pass their own current/total through.
+    /// Invoked on the runner's background thread.
+    /// </summary>
+    public Action<string, int, int>? ProgressCallback { get; init; }
+
     /// <summary>ABIs to prefer when choosing a <c>libil2cpp.so</c> from the APK. Defaults to arm64-first.</summary>
     public IReadOnlyList<string>? AbiPreference { get; init; }
 }
@@ -99,6 +107,10 @@ public static class Cpp2IlRunner
 
         try
         {
+            request.ProgressCallback?.Invoke(
+                request.InputFilePaths.Count > 1 ? $"Extracting {request.InputFilePaths.Count} APKs (base + splits)..." : "Extracting APK...",
+                0, 0);
+
             ExtractedApkGame extracted;
             var inputStreams = request.InputFilePaths.Select(File.OpenRead).ToList();
             try
@@ -121,6 +133,7 @@ public static class Cpp2IlRunner
             }
 
             Logger.InfoNewline($"Unity version: {extracted.UnityVersion}, binary: {extracted.BinaryEntryName}");
+            request.ProgressCallback?.Invoke($"Loading game (Unity {extracted.UnityVersion})...", 0, 0);
 
             var outputFormat = OutputFormatRegistry.GetFormat(request.OutputFormatId);
             var runtimeArgs = new Cpp2IlRuntimeArgs
@@ -161,13 +174,16 @@ public static class Cpp2IlRunner
                 {
                     var layerStart = DateTime.Now;
                     Logger.InfoNewline($"    {layer.Name}...");
-                    layer.Process(appContext);
+                    request.ProgressCallback?.Invoke($"Running {layer.Name}...", 0, 0);
+                    layer.Process(appContext, progressCallback: (current, total) =>
+                        request.ProgressCallback?.Invoke(layer.Name, current, total));
                     Logger.InfoNewline($"    {layer.Name} finished in {(DateTime.Now - layerStart).TotalMilliseconds}ms");
 
                     if (runtimeArgs.LowMemoryMode)
                         GC.Collect();
                 }
 
+                request.ProgressCallback?.Invoke("Writing output...", 0, 0);
                 Logger.InfoNewline($"Outputting as {outputFormat.OutputFormatName} to {runtimeArgs.OutputRootDirectory}...");
                 var outputStart = DateTime.Now;
                 outputFormat.DoOutput(appContext, runtimeArgs.OutputRootDirectory);

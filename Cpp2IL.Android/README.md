@@ -83,7 +83,13 @@ keystore (`AndroidSigningKeyStore`, `AndroidSigningStorePass`, `AndroidSigningKe
 CI builds are debug-signed and for testing/sideloading only.
 
 CI: `.github/workflows/android.yml` builds arm64 and x86_64 APKs on changes to the
-Android project or Cpp2IL.Core and uploads them as workflow artifacts.
+Android project or Cpp2IL.Core and uploads **only the signed (installable) APK** as a
+workflow artifact (`Cpp2IL-Android-<rid>` — one APK per zip, no unsigned copy).
+Pushing a `v*` tag (e.g. `v0.1.0`) additionally publishes a GitHub Release with both
+signed APKs attached as `Cpp2IL-android-arm64.apk` / `Cpp2IL-android-x64.apk`.
+Install the arm64 build on a real device, the x64 build on an x86_64 emulator.
+(Release builds currently use the auto-generated debug signing key — fine for
+sideloading/testing, not for distribution.)
 
 This project is deliberately **not** in `Cpp2IL.slnx`: that would force every desktop
 contributor to install the Android workload to restore the solution. Open/build

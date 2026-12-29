@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The launcher activity is declared both here and via the [Activity] attribute on
-  MainActivity; the .NET Android build merges the two using the full type name below.
+  There is deliberately NO <activity> element here: the [Activity] attribute on
+  MainActivity generates the single launcher activity entry (pointing at the generated
+  Java stub class). Declaring it manually with the managed type name
+  (Cpp2IL.Android.MainActivity) created a second home-screen icon that crashed with
+  ClassNotFoundException, because that name does not exist in dex.
 
   Deliberately no INTERNET permission: everything happens on-device.
   Input comes from the installed-apps list (QUERY_ALL_PACKAGES makes other apps
@@ -22,15 +25,6 @@
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false">
 
-        <activity
-            android:name="Cpp2IL.Android.MainActivity"
-            android:label="Cpp2IL"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
 
     </application>
 

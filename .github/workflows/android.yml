@@ -3,6 +3,7 @@ name: Android
 on:
     push:
         branches: [ development, 'arena/**' ]
+        tags: [ 'v*' ]
         paths:
             - 'Cpp2IL.Android/**'
             - 'Cpp2IL.Core/**'
@@ -50,7 +51,7 @@ jobs:
                 uses: actions/upload-artifact@v7
                 with:
                     name: Cpp2IL-Android-${{ matrix.runtimeIdentifier }}
-                    path: Cpp2IL.Android/bin/Release/net10.0-android/${{ matrix.runtimeIdentifier }}/publish/*.apk
+                    path: Cpp2IL.Android/bin/Release/net10.0-android/${{ matrix.runtimeIdentifier }}/publish/*-Signed.apk
                     if-no-files-found: error
 
     #The upstream .NET Core workflow only runs tests for the SamboyCoding repo, so on this
@@ -65,3 +66,30 @@ jobs:
                     dotnet-version: 10.x
             -   name: Run Cpp2IL.Core tests
                 run: dotnet test Cpp2IL.Core.Tests/Cpp2IL.Core.Tests.csproj -c Release
+
+    #Pushing a v* tag (e.g. v0.1.0) publishes a GitHub Release with both signed APKs attached.
+    release:
+        needs: build-apk
+        if: startsWith(github.ref, 'refs/tags/v')
+        name: Publish GitHub Release
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            -   uses: actions/download-artifact@v7
+                with:
+                    pattern: Cpp2IL-Android-*
+                    path: artifacts
+            -   name: Publish release
+                env:
+                    GH_TOKEN: ${{ github.token }}
+                run: |
+                    mkdir -p release-assets
+                    cp artifacts/Cpp2IL-Android-android-arm64/*-Signed.apk release-assets/Cpp2IL-android-arm64.apk
+                    cp artifacts/Cpp2IL-Android-android-x64/*-Signed.apk release-assets/Cpp2IL-android-x64.apk
+                    ls -lh release-assets
+                    if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+                        gh release upload "$GITHUB_REF_NAME" release-assets/*.apk --clobber
+                    else
+                        gh release create "$GITHUB_REF_NAME" release-assets/*.apk --title "Cpp2IL for Android $GITHUB_REF_NAME" --generate-notes
+                    fi
