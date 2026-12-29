@@ -30,7 +30,15 @@ public static class Cpp2IlPluginManager
             if (Path.GetExtension(file) == ".dll")
             {
                 Logger.VerboseNewline($"\tLoading {Path.GetFileName(file)}...", "Plugins");
-                Assembly.LoadFrom(file);
+                try
+                {
+                    Assembly.LoadFrom(file);
+                }
+                catch (Exception e)
+                {
+                    //A single broken plugin should not stop everything else from loading.
+                    Logger.ErrorNewline($"\tFailed to load plugin {Path.GetFileName(file)}: {e}. It will be skipped.", "Plugins");
+                }
             }
         }
     }

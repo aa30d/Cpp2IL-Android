@@ -1,0 +1,54 @@
+name: Android
+
+on:
+    push:
+        branches: [ development ]
+        paths:
+            - 'Cpp2IL.Android/**'
+            - 'Cpp2IL.Core/**'
+            - 'LibCpp2IL/**'
+            - 'WasmDisassembler/**'
+            - 'StableNameDotNet/**'
+            - '.github/workflows/android.yml'
+    pull_request:
+        branches: [ development ]
+        paths:
+            - 'Cpp2IL.Android/**'
+            - 'Cpp2IL.Core/**'
+            - 'LibCpp2IL/**'
+            - 'WasmDisassembler/**'
+            - 'StableNameDotNet/**'
+            - '.github/workflows/android.yml'
+    workflow_dispatch:
+
+jobs:
+    build-apk:
+        strategy:
+            fail-fast: false
+            matrix:
+                # android-arm64 for physical devices, android-x64 for x86_64 emulators
+                runtimeIdentifier: [ android-arm64, android-x64 ]
+        name: Build APK (${{ matrix.runtimeIdentifier }})
+        runs-on: ubuntu-latest
+        steps:
+            -   uses: actions/checkout@v7
+            -   uses: actions/setup-java@v4
+                with:
+                    distribution: temurin
+                    java-version: '17'
+            -   uses: android-actions/setup-android@v3
+            -   uses: actions/setup-dotnet@v6.1.0
+                with:
+                    dotnet-version: 10.x
+            -   name: Install Android workload
+                #Installs the required Android SDK components into the SDK location
+                #provided by setup-android.
+                run: dotnet workload install android
+            -   name: Build APK
+                run: dotnet publish Cpp2IL.Android/Cpp2IL.Android.csproj -c Release -f net10.0-android -r ${{ matrix.runtimeIdentifier }} -p:AndroidPackageFormat=apk
+            -   name: Upload APK
+                uses: actions/upload-artifact@v7
+                with:
+                    name: Cpp2IL-Android-${{ matrix.runtimeIdentifier }}
+                    path: Cpp2IL.Android/bin/Release/net10.0-android/${{ matrix.runtimeIdentifier }}/publish/*.apk
+                    if-no-files-found: error

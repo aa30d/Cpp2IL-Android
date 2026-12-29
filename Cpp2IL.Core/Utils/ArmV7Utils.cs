@@ -1,5 +1,5 @@
+using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using Gee.External.Capstone;
 using Gee.External.Capstone.Arm;
@@ -10,15 +10,42 @@ namespace Cpp2IL.Core.Utils;
 public static class ArmV7Utils
 {
     private static CapstoneArmDisassembler? _armDisassembler;
+    private static string? _capstoneInitError;
 
-    [MemberNotNull(nameof(_armDisassembler))]
     private static void InitArmDecompilation()
     {
-        var disassembler = CapstoneDisassembler.CreateArmDisassembler(ArmDisassembleMode.Arm);
-        disassembler.EnableInstructionDetails = true;
-        disassembler.EnableSkipDataMode = true;
-        disassembler.DisassembleSyntax = DisassembleSyntax.Intel;
-        _armDisassembler = disassembler;
+        try
+        {
+            var disassembler = CapstoneDisassembler.CreateArmDisassembler(ArmDisassembleMode.Arm);
+            disassembler.EnableInstructionDetails = true;
+            disassembler.EnableSkipDataMode = true;
+            disassembler.DisassembleSyntax = DisassembleSyntax.Intel;
+            _armDisassembler = disassembler;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or TypeInitializationException)
+        {
+            //The Capstone binding needs a native library for the host platform. Desktop builds
+            //ship one, but e.g. the Android build does not (and Android app processes cannot
+            //load arbitrary loose native libraries anyway). Remember the failure so callers get
+            //an actionable message instead of a raw DllNotFoundException, and so we do not retry
+            //(and re-fail) on every method.
+            _capstoneInitError = e.Message;
+        }
+    }
+
+    private static CapstoneArmDisassembler GetDisassembler()
+    {
+        if (_armDisassembler == null && _capstoneInitError == null)
+            InitArmDecompilation();
+
+        if (_armDisassembler != null)
+            return _armDisassembler;
+
+        throw new NotSupportedException(
+            "ARMv7 disassembly is not available on this platform: the native Capstone library could not be loaded " +
+            $"({_capstoneInitError}). Metadata-only output (such as the dummydll/dll_default formats) still works for " +
+            "armeabi-v7a games; for full method-body recovery, re-run desktop Cpp2IL, or provide the arm64-v8a " +
+            "libil2cpp.so from the APK instead.");
     }
 
     public static BinarySlice TryGetMethodBodyBytesFast(ApplicationAnalysisContext appContext, ulong virtAddress, bool isCAGen)
@@ -46,8 +73,7 @@ public static class ArmV7Utils
     public static List<ArmInstruction> GetArmV7MethodBodyAtVirtualAddress(ApplicationAnalysisContext appContext, ulong virtAddress, bool managed = true, int count = -1)
     {
         var binary = appContext.Binary;
-        if (_armDisassembler == null)
-            InitArmDecompilation();
+        var disassembler = GetDisassembler();
 
         //We can't use CppMethodBodyBytes to get the byte array, because ARMv7 doesn't have filler bytes like x86 does.
         //So we can't work out the end of the method.
@@ -67,7 +93,7 @@ public static class ArmV7Utils
 
                 var bytes = binary.GetRawBinaryContent()[(int)rawStart..(int)rawStartOfNextMethod];
 
-                var iter = _armDisassembler.Iterate(bytes.ToArray(), (long)virtAddress);
+                var iter = disassembler.Iterate(bytes.ToArray(), (long)virtAddress);
                 if (count > 0)
                     iter = iter.Take(count);
 
@@ -83,7 +109,7 @@ public static class ArmV7Utils
         while (!ret.Any(i => i.Mnemonic is "b" or ".byte") && (count == -1 || ret.Count < count))
         {
             //All arm64 instructions are 4 bytes
-            ret.AddRange(_armDisassembler.Iterate(allBytes[pos..(pos + 4)].ToArray(), (long)virtAddress));
+            ret.AddRange(disassembler.Iterate(allBytes[pos..(pos + 4)].ToArray(), (long)virtAddress));
             virtAddress += 4;
             pos += 4;
         }

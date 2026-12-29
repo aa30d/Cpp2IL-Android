@@ -21,10 +21,24 @@ public static class Cpp2IlApi
 
     internal static bool LowMemoryMode => RuntimeOptions?.LowMemoryMode ?? false;
 
+    /// <summary>
+    /// Initializes the plugin manager: loads any loose plugin assemblies from
+    /// <paramref name="pluginsDir"/> (if given) and instantiates every registered plugin,
+    /// including the built-in core plugin.
+    /// </summary>
+    /// <param name="pluginsDir">
+    /// Directory to load loose plugin DLLs from, or <see langword="null"/> to skip loose plugin
+    /// loading entirely. Embedded hosts such as the Android app pass <see langword="null"/>:
+    /// plugin assemblies are compiled into the host itself and there is no writable directory
+    /// of loose DLLs to load from. Calling <see cref="Init"/> more than once in a process is
+    /// safe - already-loaded plugins are not instantiated or registered again.
+    /// </param>
     [RequiresUnreferencedCode("Plugins are loaded dynamically.")]
-    public static void Init(string pluginsDir = "Plugins")
+    public static void Init(string? pluginsDir = "Plugins")
     {
-        Cpp2IlPluginManager.LoadFromDirectory(Path.Combine(Environment.CurrentDirectory, pluginsDir));
+        if (pluginsDir != null)
+            Cpp2IlPluginManager.LoadFromDirectory(Path.Combine(Environment.CurrentDirectory, pluginsDir));
+
         Cpp2IlPluginManager.InitAll();
     }
 

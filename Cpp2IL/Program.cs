@@ -266,63 +266,38 @@ internal static class Program
         //APK
         //Metadata: assets/bin/Data/Managed/Metadata
         //Binary: lib/(armeabi-v7a)|(arm64-v8a)/libil2cpp.so
+        //Actual extraction lives in Cpp2IL.Core (ApkGameExtractor) so the Android app can reuse it
+        //with a content stream instead of a filesystem path.
 
-        Logger.VerboseNewline("Trying HandleSingleApk as provided path is an apk file");
+        var tempDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(tempDir);
 
-        Logger.InfoNewline($"Attempting to extract required files from APK {gamePath}", "APK");
-
-        using var stream = File.OpenRead(gamePath);
-        using var zipArchive = new ZipArchive(stream);
-
-        var globalMetadata = zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("assets/bin/Data/Managed/Metadata/global-metadata.dat"));
-        var binary = zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("lib/x86_64/libil2cpp.so"));
-        binary ??= zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("lib/x86/libil2cpp.so"));
-        binary ??= zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("lib/arm64-v8a/libil2cpp.so"));
-        binary ??= zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("lib/armeabi-v7a/libil2cpp.so"));
-
-        var globalgamemanagers = zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("assets/bin/Data/globalgamemanagers"));
-        var dataUnity3d = zipArchive.Entries.FirstOrDefault(e => e.FullName.EndsWith("assets/bin/Data/data.unity3d"));
-
-        if (binary == null)
-            throw new SoftException("Could not find libil2cpp.so inside the apk.");
-        if (globalMetadata == null)
-            throw new SoftException("Could not find global-metadata.dat inside the apk");
-        if (globalgamemanagers == null && dataUnity3d == null)
-            throw new SoftException("Could not find globalgamemanagers or data.unity3d inside the apk");
-
-        var tempFileBinary = Path.GetTempFileName();
-        var tempFileMeta = Path.GetTempFileName();
-
-        PathsToDeleteOnExit.Add(tempFileBinary);
-        PathsToDeleteOnExit.Add(tempFileMeta);
-
-        Logger.InfoNewline($"Extracting APK/{binary.FullName} to {tempFileBinary}", "APK");
-        binary.ExtractToFile(tempFileBinary, true);
-        Logger.InfoNewline($"Extracting APK/{globalMetadata.FullName} to {tempFileMeta}", "APK");
-        globalMetadata.ExtractToFile(tempFileMeta, true);
-
-        args.PathToAssembly = tempFileBinary;
-        args.PathToMetadata = tempFileMeta;
-
-        if (globalgamemanagers != null)
+        try
         {
-            Logger.InfoNewline("Reading globalgamemanagers to determine unity version...", "APK");
-            var ggmBytes = new byte[0x40];
-            using var ggmStream = globalgamemanagers.Open();
+            using var stream = File.OpenRead(gamePath);
+            var extracted = ApkGameExtractor.ExtractSingleApk(stream, tempDir);
 
-            ggmStream.ReadExactly(ggmBytes, 0, 0x40);
-
-            args.UnityVersion = Cpp2IlApi.GetVersionFromGlobalGameManagers(ggmBytes);
+            args.PathToAssembly = extracted.PathToAssembly;
+            args.PathToMetadata = extracted.PathToMetadata;
+            args.UnityVersion = extracted.UnityVersion;
         }
-        else
+        catch (InvalidDataException e)
         {
-            Logger.InfoNewline("Reading data.unity3d to determine unity version...", "APK");
-            using var du3dStream = dataUnity3d!.Open();
+            try
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, true);
+            }
+            catch (Exception)
+            {
+                //Ignore - best effort temp cleanup, the original error matters more.
+            }
 
-            args.UnityVersion = Cpp2IlApi.GetVersionFromDataUnity3D(du3dStream);
+            throw new SoftException(e.Message);
         }
 
-        Logger.InfoNewline($"Determined game's unity version to be {args.UnityVersion}", "APK");
+        PathsToDeleteOnExit.Add(args.PathToAssembly);
+        PathsToDeleteOnExit.Add(args.PathToMetadata);
 
         args.Valid = true;
     }
@@ -333,84 +308,37 @@ internal static class Program
         //Contains two APKs - one starting with `config.` and one with the package name
         //The config one is architecture-specific and so contains the binary
         //The other contains the metadata
+        //Actual extraction lives in Cpp2IL.Core (ApkGameExtractor), see HandleSingleApk.
 
-        Logger.VerboseNewline("Trying HandleXapk as provided path is an xapk or apkm file");
+        var tempDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(tempDir);
 
-        Logger.InfoNewline($"Attempting to extract required files from XAPK {gamePath}", "XAPK");
-
-        using var xapkStream = File.OpenRead(gamePath);
-        using var xapkZip = new ZipArchive(xapkStream);
-
-        ZipArchiveEntry? configApk = null;
-        var configApks = xapkZip.Entries.Where(e => e.FullName.Contains("config.") && e.FullName.EndsWith(".apk")).ToList();
-
-        var instructionSetPreference = new[] { "arm64_v8a", "arm64", "armeabi_v7a", "arm" };
-        foreach (var instructionSet in instructionSetPreference)
+        try
         {
-            configApk = configApks.FirstOrDefault(e => e.FullName.Contains(instructionSet));
-            if (configApk != null)
-                break;
+            using var stream = File.OpenRead(gamePath);
+            var extracted = ApkGameExtractor.ExtractBundle(stream, tempDir);
+
+            args.PathToAssembly = extracted.PathToAssembly;
+            args.PathToMetadata = extracted.PathToMetadata;
+            args.UnityVersion = extracted.UnityVersion;
+        }
+        catch (InvalidDataException e)
+        {
+            try
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, true);
+            }
+            catch (Exception)
+            {
+                //Ignore - best effort temp cleanup, the original error matters more.
+            }
+
+            throw new SoftException(e.Message);
         }
 
-        //Try for base.apk, else find any apk that isn't the config apk
-        var mainApk = xapkZip.Entries.FirstOrDefault(e => e.FullName.EndsWith(".apk") && e.FullName.Contains("base.apk"))
-                      ?? xapkZip.Entries.FirstOrDefault(e => e != configApk && e.FullName.EndsWith(".apk"));
-
-        Logger.InfoNewline($"Identified APKs inside XAPK - config: {configApk?.FullName}, mainPackage: {mainApk?.FullName}", "XAPK");
-
-        if (configApk == null)
-            throw new SoftException("Could not find a config apk inside the XAPK");
-        if (mainApk == null)
-            throw new SoftException("Could not find a main apk inside the XAPK");
-
-        using var configZip = new ZipArchive(configApk.Open());
-        using var mainZip = new ZipArchive(mainApk.Open());
-        var binary = configZip.Entries.FirstOrDefault(e => e.FullName.EndsWith("libil2cpp.so"));
-        var globalMetadata = mainZip.Entries.FirstOrDefault(e => e.FullName.EndsWith("global-metadata.dat"));
-
-        var globalgamemanagers = mainZip.Entries.FirstOrDefault(e => e.FullName.EndsWith("globalgamemanagers"));
-        var dataUnity3d = mainZip.Entries.FirstOrDefault(e => e.FullName.EndsWith("data.unity3d"));
-
-        if (binary == null)
-            throw new SoftException("Could not find libil2cpp.so inside the config APK");
-        if (globalMetadata == null)
-            throw new SoftException("Could not find global-metadata.dat inside the main APK");
-        if (globalgamemanagers == null && dataUnity3d == null)
-            throw new SoftException("Could not find globalgamemanagers or data.unity3d inside the main APK");
-
-        var tempFileBinary = Path.GetTempFileName();
-        var tempFileMeta = Path.GetTempFileName();
-
-        PathsToDeleteOnExit.Add(tempFileBinary);
-        PathsToDeleteOnExit.Add(tempFileMeta);
-
-        Logger.InfoNewline($"Extracting XAPK/{configApk.Name}/{binary.FullName} to {tempFileBinary}", "XAPK");
-        binary.ExtractToFile(tempFileBinary, true);
-        Logger.InfoNewline($"Extracting XAPK{mainApk.Name}/{globalMetadata.FullName} to {tempFileMeta}", "XAPK");
-        globalMetadata.ExtractToFile(tempFileMeta, true);
-
-        args.PathToAssembly = tempFileBinary;
-        args.PathToMetadata = tempFileMeta;
-
-        if (globalgamemanagers != null)
-        {
-            Logger.InfoNewline("Reading globalgamemanagers to determine unity version...", "XAPK");
-            var ggmBytes = new byte[0x40];
-            using var ggmStream = globalgamemanagers.Open();
-
-            ggmStream.ReadExactly(ggmBytes, 0, 0x40);
-
-            args.UnityVersion = Cpp2IlApi.GetVersionFromGlobalGameManagers(ggmBytes);
-        }
-        else
-        {
-            Logger.InfoNewline("Reading data.unity3d to determine unity version...", "XAPK");
-            using var du3dStream = dataUnity3d!.Open();
-
-            args.UnityVersion = Cpp2IlApi.GetVersionFromDataUnity3D(du3dStream);
-        }
-
-        Logger.InfoNewline($"Determined game's unity version to be {args.UnityVersion}", "XAPK");
+        PathsToDeleteOnExit.Add(args.PathToAssembly);
+        PathsToDeleteOnExit.Add(args.PathToMetadata);
 
         args.Valid = true;
     }
@@ -761,6 +689,11 @@ internal static class Program
             {
                 Logger.InfoNewline($"Cleaning up {p}...");
                 File.Delete(p);
+
+                //APK/XAPK extraction uses a per-run temp directory; remove it once empty.
+                var parentDir = Path.GetDirectoryName(p);
+                if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir) && !Directory.EnumerateFileSystemEntries(parentDir).Any())
+                    Directory.Delete(parentDir);
             }
             catch (Exception)
             {

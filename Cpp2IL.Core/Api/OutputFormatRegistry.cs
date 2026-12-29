@@ -13,7 +13,7 @@ public static class OutputFormatRegistry
     public static void Register<T>() where T : Cpp2IlOutputFormat, new()
     {
         var format = new T();
-        _formatsById.Add(format.OutputFormatId, format);
+        _formatsById[format.OutputFormatId] = format;
     }
 
     public static Cpp2IlOutputFormat GetFormat(string formatId)

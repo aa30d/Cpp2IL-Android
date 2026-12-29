@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+      Cpp2IL for Android: a .NET for Android app that runs Cpp2IL.Core on-device.
+
+      This project intentionally targets plain net10.0-android (not MAUI) and references
+      Cpp2IL.Core's net10.0 build. The libraries therefore need no Android-specific target
+      framework, and desktop contributors are not forced to install the Android workload:
+      this project is deliberately not part of Cpp2IL.slnx. See README.md in this folder.
+    -->
+    <PropertyGroup>
+        <TargetFramework>net10.0-android</TargetFramework>
+        <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+        <OutputType>Exe</OutputType>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+
+        <ApplicationTitle>Cpp2IL</ApplicationTitle>
+        <ApplicationId>dev.samboy063.cpp2il</ApplicationId>
+        <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
+        <ApplicationVersion>1</ApplicationVersion>
+        <AndroidManifest>AndroidManifest.xml</AndroidManifest>
+        <AndroidPackageFormats>apk</AndroidPackageFormats>
+        <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
+
+        <!--
+          Keep trimming and AOT off for now: plugin/output-format registration is
+          reflection-driven (Cpp2IlPluginManager, the registries in Cpp2IL.Core), and
+          loose plugin DLLs cannot be loaded on Android at all. This makes the APK
+          bigger than it needs to be; revisit once the built-in plugins are registered
+          explicitly instead of being discovered by scanning loaded assemblies.
+        -->
+        <PublishTrimmed>false</PublishTrimmed>
+        <RunAOTCompilation>false</RunAOTCompilation>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\Cpp2IL.Core\Cpp2IL.Core.csproj" />
+    </ItemGroup>
+
+</Project>

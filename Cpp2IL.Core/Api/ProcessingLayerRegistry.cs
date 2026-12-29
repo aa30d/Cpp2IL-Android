@@ -13,7 +13,7 @@ public static class ProcessingLayerRegistry
     public static void Register<T>() where T : Cpp2IlProcessingLayer, new()
     {
         var layer = new T();
-        _processingLayersById.Add(layer.Id, layer);
+        _processingLayersById[layer.Id] = layer;
     }
 
     public static Cpp2IlProcessingLayer GetById(string id)
