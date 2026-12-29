@@ -9,6 +9,7 @@ using Android.Content;
 using Android.Content.PM;
 using Android.Graphics;
 using Android.OS;
+using Android.Provider;
 using Android.Views;
 using Android.Widget;
 using Cpp2IL.Core.Api;
@@ -497,7 +498,7 @@ public class MainActivity : Activity
         }
 
         var packageFolderName = GetPackageFolderName();
-        var useStagingDirectory = Build.VERSION.SdkInt >= 29;
+        var useStagingDirectory = (int)Build.VERSION.SdkInt >= 29;
 
         if (!useStagingDirectory)
         {
@@ -719,7 +720,7 @@ public class MainActivity : Activity
     {
         var result = new List<InstalledApp>();
         var packageManager = PackageManager;
-        var installedApps = packageManager.GetInstalledApplications(PackageInfoFlags.None);
+        var installedApps = packageManager.GetInstalledApplications((PackageInfoFlags)0);
 
         if (installedApps == null)
             return result;
@@ -825,7 +826,7 @@ public class MainActivity : Activity
                 values.Put("_display_name", Path.GetFileName(file));
                 values.Put("mime_type", GetMimeTypeForFile(file));
                 values.Put("relative_path", mediaRelativePath);
-                values.Put("is_pending", Java.Lang.Integer.ValueOf(1));
+                values.Put("is_pending", 1);
 
                 var destinationUri = ContentResolver.Insert(MediaStore.Downloads.ExternalContentUri, values)
                                      ?? throw new InvalidOperationException("MediaStore.Insert returned no Uri for " + file);
@@ -839,7 +840,7 @@ public class MainActivity : Activity
                 }
 
                 var completedValues = new ContentValues();
-                completedValues.Put("is_pending", Java.Lang.Integer.ValueOf(0));
+                completedValues.Put("is_pending", 0);
                 //The trailing casts pin this to the (uri, values, selection, selectionArgs)
                 //overload - the all-null call is ambiguous with the Bundle overload.
                 ContentResolver.Update(destinationUri, completedValues, (string?)null, (string[]?)null);
@@ -874,7 +875,7 @@ public class MainActivity : Activity
         try
         {
             var powerManager = (PowerManager?)GetSystemService(PowerService);
-            _wakeLock ??= powerManager?.NewWakeLock(WakeLockTypes.Partial, "Cpp2IL:Dump");
+            _wakeLock ??= powerManager?.NewWakeLock(PowerManager.WakeLockTypes.Partial, "Cpp2IL:Dump");
             //Bound the lock so a forgotten run can never keep the phone awake forever.
             _wakeLock?.Acquire(4 * 60 * 60 * 1000L);
         }
