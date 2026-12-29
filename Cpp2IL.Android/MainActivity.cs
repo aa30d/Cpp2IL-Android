@@ -926,12 +926,13 @@ public class MainActivity : Activity
             return;
 
         _statusTextView.Text = text;
-        //TextView.SetTextColor(int) with AARRGGBB literals, kept dark enough for the light theme.
-        _statusTextView.SetTextColor(isError
+        //AARRGGBB literals, kept dark enough for the light theme. This binding's
+        //TextView.SetTextColor only takes a ColorStateList, hence ValueOf.
+        _statusTextView.SetTextColor(global::Android.Content.Res.ColorStateList.ValueOf(isError
             ? unchecked((int)0xFFB91C1C)
             : isSuccess
                 ? unchecked((int)0xFF15803D)
-                : unchecked((int)0xFF1F2430));
+                : unchecked((int)0xFF1F2430)));
     }
 
     private void ShowToast(string message)
